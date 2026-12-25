@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Vision</title>
+<style>
+  html, body { margin:0; height:100%; overflow:hidden; background:#10202b; color:#fff; font-family:system-ui,sans-serif; }
+  /* The camera fills the whole screen */
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; }
+  /* The floating YouTube screen */
+  #screen { position:fixed; left:50%; top:40%; width:min(80vw,480px); transform:translate(-50%,-50%); }
+  #bar { background:#ffd166; color:#10202b; text-align:center; padding:10px; border-radius:12px 12px 0 0; touch-action:none; }
+  iframe { display:block; width:100%; aspect-ratio:16/9; border:0; }
+  /* Dot that shows where your fingers are */
+  #dot { position:fixed; width:24px; height:24px; margin:-12px; border-radius:50%; border:3px solid #ffd166; display:none; pointer-events:none; }
+  #panel { position:fixed; left:16px; right:16px; bottom:24px; text-align:center; }
+  button { font-size:18px; padding:14px 28px; border:0; border-radius:30px; background:#ffd166; color:#10202b; }
+  #msg { text-shadow:0 1px 4px #000; }
+</style>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+
+<div id="screen">
+  <div id="bar">Pinch or drag here to move</div>
+  <!-- To change the video, replace the ID after /embed/ -->
+  <iframe src="https://www.youtube.com/embed/M7lc1UVf-VE?playsinline=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+</div>
+
+<div id="dot"></div>
+<div id="panel">
+  <p id="msg">Tap Start and allow the camera.</p>
+  <button id="start">Start</button>
+</div>
+
+<script type="module">
+const cam = document.getElementById("cam");
+const box = document.getElementById("screen");
+const bar = document.getElementById("bar");
+const dot = document.getElementById("dot");
+const msg = document.getElementById("msg");
+const start = document.getElementById("start");
+const CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+let tracker, grab = null, lastTime = -1;
+
+// Move the YouTube screen, keeping it on the page
+function moveBox(x, y) {
+  box.style.left = Math.min(Math.max(x, 0), innerWidth) + "px";
+  box.style.top = Math.min(Math.max(y, 0), innerHeight) + "px";
+}
+
+// Remember where on the box you grabbed it
+function offset(x, y) {
+  const r = box.getBoundingClientRect();
+  return { x: r.left + r.width / 2 - x, y: r.top + r.height / 2 - y };
+}
+
+// Finger dragging (works even without hand tracking)
+let touch = null;
+bar.onpointerdown = e => { touch = offset(e.clientX, e.clientY); bar.setPointerCapture(e.pointerId); };
+bar.onpointermove = e => { if (touch) moveBox(e.clientX + touch.x, e.clientY + touch.y); };
+bar.onpointerup = bar.onpointercancel = () => touch = null;
+
+start.onclick = async () => {
+  start.disabled = true;
+  try {
+    // Step 1: turn on the back camera
+    cam.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    await cam.play();
+  } catch (e) {
+    msg.textContent = "Camera blocked. Open this page in Chrome or Safari and allow the camera.";
+    start.disabled = false;
+    return;
+  }
+  try {
+    // Step 2: load MediaPipe hand tracking
+    msg.textContent = "Loading hand tracking…";
+    const { HandLandmarker, FilesetResolver } = await import(CDN + "/+esm");
+    const files = await FilesetResolver.forVisionTasks(CDN + "/wasm");
+    tracker = await HandLandmarker.createFromOptions(files, {
+      baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task" },
+      runningMode: "VIDEO",
+      numHands: 1
+    });
+    msg.textContent = "Pinch the yellow bar to move the screen.";
+    start.hidden = true;
+    loop();
+  } catch (e) {
+    msg.textContent = "Hand tracking didn’t load. Check your internet and tap Start again.";
+    start.disabled = false;
+  }
+};
+
+// Step 3: check every new camera frame for a hand
+function loop() {
+  if (cam.currentTime !== lastTime) {
+    lastTime = cam.currentTime;
+    const hand = tracker.detectForVideo(cam, performance.now()).landmarks[0];
+    if (hand) follow(hand);
+    else { grab = null; dot.style.display = "none"; }
+  }
+  requestAnimationFrame(loop);
+}
+
+function follow(hand) {
+  // Convert camera positions (0 to 1) into screen pixels
+  const scale = Math.max(innerWidth / cam.videoWidth, innerHeight / cam.videoHeight);
+  const w = cam.videoWidth * scale, h = cam.videoHeight * scale;
+  const point = i => ({ x: hand[i].x * w - (w - innerWidth) / 2, y: hand[i].y * h - (h - innerHeight) / 2 });
+
+  const thumb = point(4), index = point(8), wrist = point(0), knuckle = point(9);
+  const x = (thumb.x + index.x) / 2, y = (thumb.y + index.y) / 2;
+
+  // A pinch = thumb and index close together, compared with your hand size
+  const palm = Math.hypot(wrist.x - knuckle.x, wrist.y - knuckle.y);
+  const pinch = Math.hypot(thumb.x - index.x, thumb.y - index.y) < palm * 0.35;
+
+  dot.style.display = "block";
+  dot.style.left = x + "px";
+  dot.style.top = y + "px";
+  dot.style.background = pinch ? "#ffd166" : "transparent";
+
+  if (!pinch) { grab = null; return; }
+  const r = bar.getBoundingClientRect();
+  const onBar = x > r.left && x < r.right && y > r.top - 30 && y < r.bottom + 30;
+  if (!grab && onBar) grab = offset(x, y);
+  if (grab) moveBox(x + grab.x, y + grab.y);
+}
+</script>
+</body>
+</html>
